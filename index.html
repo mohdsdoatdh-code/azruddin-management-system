@@ -108,11 +108,17 @@ footer{padding:22px;text-align:center;color:var(--muted);font-size:11px}
   <p class="muted" id="chiefTemplateStatus">Default Chief format is available. You may upload a revised template.</p>
  </section>
  <p class="muted" id="reportStatus">Choose the reporting month in the dashboard. Each report downloads as a separate Excel workbook.</p>
- <section class="card"><h2>JE feeder assignment</h2>
-  <p class="muted">Accounts are assigned first by individual account number (when set), then FEEDER code, then LEGACY_ACCT_NO old account codes. Unmatched records appear as Unassigned for Admin review.</p>
-  <div class="filters"><label>Assignment type<select id="assignmentType" onchange="updateAssignmentControls()"><option value="FEEDER">Feeder code</option><option value="OLD">Old account number code</option><option value="ACCOUNT">Individual account number</option></select></label><label id="assignmentCodeLabel">Code<input id="feederCode" placeholder="e.g. 1347CITY5 or DD1D"></label><label id="assignmentAccountLabel" class="hidden">Unassigned account<select id="assignmentAccount"><option value="">Select unassigned account</option></select></label><label>Assign to<select id="feederJE"><option>Sunil JE</option><option>Surendra JE</option><option>Parjeet JE</option><option>Sandeep JE</option></select></label></div>
-  <button style="margin-top:10px" onclick="saveAssignment()">Save assignment</button>
+ <section class="card"><h2>JE feeder and individual account assignment</h2>
+  <p class="muted">You can change the JE for any account, including accounts already assigned to another JE. Individual account assignment takes priority over feeder allocation.</p>
+  <div class="filters"><label>Assignment type<select id="assignmentType" onchange="updateAssignmentControls()"><option value="FEEDER">Feeder code</option><option value="OLD">Old account number code</option><option value="ACCOUNT">Individual account number</option></select></label><label id="assignmentCodeLabel">Code<input id="feederCode" placeholder="e.g. 1347CITY5 or DD1D"></label><label id="assignmentAccountLabel" class="hidden">Select any account<select id="assignmentAccount"><option value="">Select account</option></select></label><label>Assign to<select id="feederJE"><option>Sunil JE</option><option>Surendra JE</option><option>Parjeet JE</option><option>Sandeep JE</option></select></label></div>
+  <button style="margin-top:10px" onclick="saveAssignment()">Save / Change JE allocation</button>
   <div id="assignmentSummary" class="muted" style="margin-top:10px"></div>
+ </section>
+ <section class="card"><h2>Manually add a Court Case or Government account</h2>
+  <p class="muted">Use this when an account is missing from the uploaded Court Case or Government Excel list. If the account is already in the monthly connected/disconnected list, its consumer name and outstanding amount will be linked automatically in the dashboard.</p>
+  <div class="filters"><label>Account number<input id="manualMasterAccount" placeholder="Enter account number"></label><label>Consumer name (optional)<input id="manualMasterName" placeholder="Enter consumer name"></label><label>Category<select id="manualMasterCategory"><option value="courtCases">Court Case</option><option value="govtConnections">Government</option></select></label></div>
+  <div class="actions" style="margin-top:10px"><button onclick="addManualMasterAccount()">Add account to selected list</button></div>
+  <p class="muted" id="manualMasterStatus">Manually added accounts remain in the selected master list when monthly defaulting lists are replaced.</p>
  </section>
 </div>
 <section class="card" style="margin-top:14px">
@@ -352,22 +358,37 @@ function updateAssignmentControls(){
 }
 function populateUnassignedAccounts(){
  let sel=document.getElementById('assignmentAccount');if(!sel)return;
- let current=sel.value,records=getMonth().consumers||[];
- let unassigned=records.filter(c=>getJE(c)==='Unassigned');
- sel.innerHTML='<option value="">Select unassigned account</option>'+unassigned.map(c=>`<option value="${escAttr(c.account)}">${esc(c.account)}${c.name?' — '+esc(c.name):''} (${esc(c.category)})</option>`).join('');
+ let current=sel.value,records=[...(getMonth().consumers||[])];
+ for(let x of [...(db.globalLists?.courtCases||[]),...(db.globalLists?.govtConnections||[])])records.push(x);
+ let byAccount=new Map();for(let c of records){let a=key(c.account);if(a&&!byAccount.has(a))byAccount.set(a,c)}
+ let all=[...byAccount.values()].sort((a,b)=>String(a.account).localeCompare(String(b.account),undefined,{numeric:true}));
+ sel.innerHTML='<option value="">Select any account to assign or reassign</option>'+all.map(c=>{let je=getJE(c);return `<option value="${escAttr(c.account)}">${esc(c.account)}${c.name?' — '+esc(c.name):''} · ${esc(c.category||'Master list')} · Current: ${esc(je)}</option>`}).join('');
  if([...sel.options].some(o=>o.value===current))sel.value=current;
 }
 function saveAssignment(){
  let je=document.getElementById('feederJE').value,type=document.getElementById('assignmentType').value;
  if(type==='ACCOUNT'){
   let account=key(document.getElementById('assignmentAccount').value);
-  if(!account){alert('Please select an unassigned account.');return}
-  db.assignments['ACCOUNT:'+account]=je;saveDB();render();updateAssignmentControls();alert('Individual account assignment saved permanently.');
+  if(!account){alert('Please select an account.');return}
+  let previous='Unassigned';
+  let c=(getMonth().consumers||[]).find(x=>key(x.account)===account)||[...(db.globalLists?.courtCases||[]),...(db.globalLists?.govtConnections||[])].find(x=>key(x.account)===account);
+  if(c)previous=getJE(c);
+  if(previous===je){alert('This account is already assigned to '+je+'.');return}
+  if(!confirm(`Change account ${account} allocation from ${previous} to ${je}?`))return;
+  db.assignments['ACCOUNT:'+account]=je;saveDB();render();updateAssignmentControls();alert(`SUCCESS — Account ${account} is now assigned to ${je}.`);
   return;
  }
  let f=key(document.getElementById('feederCode').value).toUpperCase();
  if(!f){alert('Enter a code.');return}
  db.assignments[type==='OLD'?'OLD:'+f:f]=je;saveDB();render();alert(type==='OLD'?'Old account number code assignment saved.':'Feeder code assignment saved.');
+}
+function addManualMasterAccount(){
+ let account=key(document.getElementById('manualMasterAccount').value),name=norm(document.getElementById('manualMasterName').value),kind=document.getElementById('manualMasterCategory').value;
+ if(!account){alert('Enter an account number first.');return}
+ db.globalLists=db.globalLists||{courtCases:[],govtConnections:[]};let list=db.globalLists[kind]||(db.globalLists[kind]=[]),existing=list.find(x=>key(x.account)===account);
+ if(existing){if(name)existing.name=name;showUploadConfirmation('manualMasterStatus',`Account ${account} already existed in this list; its name was updated where supplied.`);}
+ else{list.push({account,name,outstanding:null,feeder:'',legacyAcctNo:'',manuallyAdded:true,addedAt:new Date().toISOString()});showUploadConfirmation('manualMasterStatus',`Account ${account}${name?' — '+name:''} added to the ${kind==='courtCases'?'Court Case':'Government'} master list. It is now excluded from normal recovery calculations.`);}
+ db.globalListMeta=db.globalListMeta||{};db.globalListMeta[kind]=db.globalListMeta[kind]||{};db.globalListMeta[kind].manualChangesAt=new Date().toISOString();saveDB();document.getElementById('manualMasterAccount').value='';document.getElementById('manualMasterName').value='';render();
 }
 function renderArchive(){let a=Object.entries(db.months).sort((x,y)=>y[0].localeCompare(x[0]));document.getElementById('archiveList').innerHTML=a.length?a.map(([k,v])=>`<div style="padding:7px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px;align-items:center"><span><b>${k}</b> · ${(v.consumers||[]).length.toLocaleString('en-IN')} consumers · ${paymentsForMonth(v).length.toLocaleString('en-IN')} receipts</span><button class="secondary" onclick="openArchive('${k}')">Open</button></div>`).join(''):'No monthly uploads yet.'}
 function openArchive(k){if(![...document.getElementById('monthFilter').options].some(o=>o.value===k)){let [y,m]=k.split('-').map(Number),o=document.createElement('option');o.value=k;o.textContent=new Date(y,m-1,1).toLocaleString('en-IN',{month:'long',year:'numeric'});document.getElementById('monthFilter').add(o)}document.getElementById('monthFilter').value=k;render()}
